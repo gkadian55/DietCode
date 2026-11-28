@@ -1319,8 +1319,8 @@ select.form-input option, select.form-select option {
 }
 
 .project-history-item {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
 }
@@ -1332,6 +1332,156 @@ select.form-input option, select.form-select option {
 
 .project-history-item small {
   color: #64748b;
+}
+
+.project-history-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.run-details-panel {
+  display: grid;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 12px;
+  border: 1px solid rgba(99, 102, 241, 0.24);
+  border-radius: var(--radius-sm);
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.run-details-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.run-details-heading > div {
+  display: grid;
+  gap: 3px;
+}
+
+.run-details-heading strong {
+  color: #e2e8f0;
+  font-size: 12px;
+}
+
+.run-details-heading span,
+.run-task-detail summary small {
+  color: #94a3b8;
+  font-size: 10px;
+}
+
+.run-status-badge {
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+  color: #cbd5e1 !important;
+  font-size: 9px !important;
+  text-transform: uppercase;
+}
+
+.run-status-completed {
+  background: rgba(16, 185, 129, 0.12);
+  color: #6ee7b7 !important;
+}
+
+.run-status-partial_failure,
+.run-status-failed,
+.run-status-interrupted {
+  background: rgba(244, 63, 94, 0.12);
+  color: #fda4af !important;
+}
+
+.run-details-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.run-details-summary span {
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  color: #94a3b8;
+  font-size: 10px;
+}
+
+.run-details-summary b {
+  color: #e2e8f0;
+}
+
+.run-task-detail {
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.run-task-detail summary {
+  display: grid;
+  grid-template-columns: auto minmax(80px, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.run-task-detail summary::-webkit-details-marker {
+  display: none;
+}
+
+.run-task-status {
+  color: #94a3b8;
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.run-task-completed {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #6ee7b7;
+}
+
+.run-task-failed,
+.run-task-insufficient_funds {
+  color: #fda4af;
+}
+
+.run-task-title {
+  overflow: hidden;
+  color: #cbd5e1;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-task-output {
+  max-height: 280px;
+  overflow: auto;
+  padding: 8px;
+  border-top: 1px solid var(--border-subtle);
+  color: #94a3b8;
+  font-size: 10px;
+}
+
+.run-task-output pre {
+  margin: 0;
+  color: #cbd5e1;
+  font-family: var(--font-mono);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.run-task-error {
+  margin: 0 0 6px;
+  color: #fda4af;
+  overflow-wrap: anywhere;
 }
 
 /* Handle styles for React Flow */
