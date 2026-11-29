@@ -319,7 +319,7 @@ class DAGExecutor:
                     break
                 if attempt >= self._max_retries:
                     break
-                delay = min(8.0, 2.0 ** attempt)
+                delay = min(8.0, 2.0 ** (attempt + 1))
                 logger.warning(
                     "LiteLLM request failed (attempt %d/%d); retrying in %ss: %s",
                     attempt + 1,
