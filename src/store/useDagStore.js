@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { applyNodeChanges, applyEdgeChanges, addEdge } from '@xyflow/react';
+import { apiFetch } from '../utils/apiFetch';
+import { createLocalId, dietCodeDb } from '../storage/dietCodeDb';
 
 const API_BASE = 'http://127.0.0.1:8765';
 const EXECUTION_SETTINGS_KEY = 'dietcode.executionSettings';
@@ -18,7 +20,11 @@ const loadExecutionSettings = () => {
   if (typeof window === 'undefined') return defaultExecutionSettings;
   try {
     const stored = JSON.parse(window.localStorage.getItem(EXECUTION_SETTINGS_KEY) || '{}');
-    return { ...defaultExecutionSettings, ...stored };
+    return {
+      ...defaultExecutionSettings,
+      ...stored,
+      primary_model: 'gemini-3-5-flash-lite'
+    };
   } catch {
     return defaultExecutionSettings;
   }
@@ -348,6 +354,27 @@ const buildTokenSavings = (nodes, actualInput, actualOutput) => {
   };
 };
 
+const RUNTIME_NODE_FIELDS = new Set([
+  'executionStatus',
+  'executionError',
+  'executionOutput',
+  'executionModel',
+  'executionMode',
+  'executionErrorCategory',
+  'executionFallbackReason',
+  'actualTokens',
+  'provider',
+  'providerRequestId',
+  'ollamaFailure'
+]);
+
+const createDagSnapshotNodes = (nodes) => nodes.map((node) => ({
+  ...node,
+  data: Object.fromEntries(
+    Object.entries(node.data || {}).filter(([key]) => !RUNTIME_NODE_FIELDS.has(key))
+  )
+}));
+
 export const useDagStore = create((set, get) => ({
   nodes: [],
   edges: [],
@@ -374,7 +401,10 @@ export const useDagStore = create((set, get) => ({
   goalInput: 'Multi-Agent Coding Assistant with Smart LLM Routing and Token Analytics',
   isLoading: false,
   isExecuting: false,
+  executionProgress: { completed: 0, total: 0 },
+  showCompletionCelebration: false,
   executionError: null,
+  ollamaFailurePrompt: null,
   executionSettings: {
     ...loadExecutionSettings()
   },
@@ -387,8 +417,39 @@ export const useDagStore = create((set, get) => ({
   exportLoading: false,
   exportResult: null,
   exportError: null,
+  billingBalance: null,
+  billingLoading: false,
+  billingError: null,
+  isAuthenticated: false,
+  currentProjectId: null,
+  savedProjects: [],
+  isProjectsModalOpen: false,
+  projectPersistenceStatus: 'idle',
+  projectPersistenceError: null,
+  currentRunId: null,
 
   setBackendStatus: (status) => set({ backendStatus: status }),
+  setAuthenticationState: (isAuthenticated) => set({ isAuthenticated }),
+  setOllamaFailurePrompt: (prompt) => set({ ollamaFailurePrompt: prompt }),
+  quitAfterOllamaFailure: () => set({ ollamaFailurePrompt: null }),
+  continueAfterOllamaFailure: async () => {
+    set((state) => ({
+      ollamaFailurePrompt: null,
+      executionSettings: {
+        ...state.executionSettings,
+        mode: 'openrouter_only'
+      }
+    }));
+    try {
+      await window.localStorage.setItem(
+        EXECUTION_SETTINGS_KEY,
+        JSON.stringify(get().executionSettings)
+      );
+    } catch {
+      // Execution settings persistence is optional.
+    }
+    return get().executeGraph();
+  },
   setExecutionSettings: (settings) => set((state) => ({
     executionSettings: (() => {
       const next = { ...state.executionSettings, ...settings };
@@ -400,10 +461,258 @@ export const useDagStore = create((set, get) => ({
       return next;
     })()
   })),
+  refreshSavedProjects: async () => {
+    try {
+      const projects = await dietCodeDb.projects.orderBy('updatedAt').reverse().toArray();
+      set({ savedProjects: projects });
+      return projects;
+    } catch (error) {
+      console.error('[Store] Could not load saved projects:', error);
+      set({ projectPersistenceError: 'Could not load local projects.' });
+      return [];
+    }
+  },
+  setProjectsModalOpen: (open) => set({ isProjectsModalOpen: open }),
+  saveCurrentProject: async (name = null) => {
+    const state = get();
+    if (!state.currentProjectId) {
+      return get().createProject(state.goalInput);
+    }
+
+    const projectId = state.currentProjectId;
+    set({ projectPersistenceStatus: 'saving', projectPersistenceError: null });
+    try {
+      const existing = await dietCodeDb.projects.get(projectId);
+      const latestState = get();
+      if (latestState.currentProjectId !== projectId) {
+        set({ projectPersistenceStatus: 'idle' });
+        return null;
+      }
+      const now = new Date().toISOString();
+      await dietCodeDb.projects.put({
+        id: projectId,
+        name: name?.trim().slice(0, 100) || existing?.name || latestState.goalInput || 'Untitled project',
+        goal: latestState.goalInput,
+        nodes: JSON.parse(JSON.stringify(latestState.nodes)),
+        edges: JSON.parse(JSON.stringify(latestState.edges)),
+        aggregates: JSON.parse(JSON.stringify(latestState.aggregates)),
+        executionSettings: { ...latestState.executionSettings },
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+        schemaVersion: 1
+      });
+      set({ projectPersistenceStatus: 'saved' });
+      await get().refreshSavedProjects();
+      return projectId;
+    } catch (error) {
+      console.error('[Store] Could not save current project:', error);
+      set({
+        projectPersistenceStatus: 'error',
+        projectPersistenceError: 'Could not save this project locally.'
+      });
+      return null;
+    }
+  },
+  loadProjectHistory: async (projectId) => {
+    try {
+      const snapshots = await dietCodeDb.dagSnapshots
+        .where('projectId')
+        .equals(projectId)
+        .toArray();
+      const runs = await dietCodeDb.runs
+        .where('projectId')
+        .equals(projectId)
+        .toArray();
+      snapshots.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+      runs.sort((left, right) => right.startedAt.localeCompare(left.startedAt));
+      const runsBySnapshot = new Map(runs.map((run) => [run.snapshotId, run]));
+      return snapshots.map((snapshot) => ({
+        ...snapshot,
+        run: runsBySnapshot.get(snapshot.id) || null
+      }));
+    } catch (error) {
+      console.error('[Store] Could not load project history:', error);
+      set({ projectPersistenceError: "Could not load this project's history." });
+      return [];
+    }
+  },
+  createProject: async (name) => {
+    const state = get();
+    if (state.currentProjectId) await get().saveCurrentProject();
+    const id = createLocalId();
+    const now = new Date().toISOString();
+    const projectName = (name || '').trim() || state.goalInput || 'Untitled project';
+    const project = {
+      id,
+      name: projectName.slice(0, 100),
+      goal: state.goalInput,
+      nodes: JSON.parse(JSON.stringify(state.nodes)),
+      edges: JSON.parse(JSON.stringify(state.edges)),
+      aggregates: JSON.parse(JSON.stringify(state.aggregates)),
+      executionSettings: { ...state.executionSettings },
+      createdAt: now,
+      updatedAt: now,
+      schemaVersion: 1
+    };
+    try {
+      await dietCodeDb.projects.add(project);
+      set({
+        currentProjectId: id,
+        projectPersistenceStatus: 'saved',
+        projectPersistenceError: null
+      });
+      await get().refreshSavedProjects();
+      return id;
+    } catch (error) {
+      console.error('[Store] Could not create local project:', error);
+      set({
+        projectPersistenceStatus: 'error',
+        projectPersistenceError: 'Could not create a local project.'
+      });
+      return null;
+    }
+  },
+  loadProject: async (projectId) => {
+    if (get().currentProjectId) await get().saveCurrentProject();
+    try {
+      const project = await dietCodeDb.projects.get(projectId);
+      if (!project) throw new Error('Project not found');
+      set({
+        currentProjectId: project.id,
+        goalInput: project.goal || project.name,
+        nodes: project.nodes || [],
+        edges: project.edges || [],
+        aggregates: project.aggregates || get().aggregates,
+        executionSettings: {
+          ...defaultExecutionSettings,
+          ...(project.executionSettings || {})
+        },
+        selectedNode: project.nodes?.[0] || null,
+        executionError: null,
+        projectPersistenceStatus: 'saved',
+        projectPersistenceError: null
+      });
+      return true;
+    } catch (error) {
+      console.error('[Store] Could not open local project:', error);
+      set({ projectPersistenceError: 'Could not open that local project.' });
+      return false;
+    }
+  },
+  initializeLocalProjects: async () => {
+    try {
+      const unfinishedRuns = await dietCodeDb.runs.where('status').equals('running').toArray();
+      if (unfinishedRuns.length > 0) {
+        await dietCodeDb.runs.bulkPut(unfinishedRuns.map((run) => ({
+          ...run,
+          status: 'interrupted',
+          completedAt: new Date().toISOString()
+        })));
+      }
+      const latestProject = await dietCodeDb.projects.orderBy('updatedAt').last();
+      if (latestProject) {
+        await get().loadProject(latestProject.id);
+        await get().refreshSavedProjects();
+        return;
+      }
+      await get().decomposeGoal(get().goalInput);
+      await get().createProject(get().goalInput);
+    } catch (error) {
+      console.error('[Store] Local project initialization failed:', error);
+      set({ projectPersistenceError: 'Local project storage is unavailable.' });
+      await get().decomposeGoal(get().goalInput);
+    }
+  },
+  restoreDagSnapshot: async (snapshotId) => {
+    try {
+      const snapshot = await dietCodeDb.dagSnapshots.get(snapshotId);
+      if (!snapshot) throw new Error('DAG snapshot not found');
+      const loaded = await get().loadProject(snapshot.projectId);
+      if (!loaded) return false;
+      const restoredNodes = JSON.parse(JSON.stringify(snapshot.nodes));
+      set({
+        goalInput: snapshot.goal,
+        nodes: restoredNodes,
+        edges: JSON.parse(JSON.stringify(snapshot.edges)),
+        aggregates: snapshot.aggregates || get().aggregates,
+        executionSettings: {
+          ...defaultExecutionSettings,
+          ...snapshot.executionSettings
+        },
+        selectedNode: restoredNodes[0] || null
+      });
+      await get().saveCurrentProject();
+      return true;
+    } catch (error) {
+      console.error('[Store] Could not restore DAG snapshot:', error);
+      set({ projectPersistenceError: 'Could not restore that DAG snapshot.' });
+      return false;
+    }
+  },
+  startLocalRun: async (kind = 'graph', taskIds = []) => {
+    try {
+      if (!get().currentProjectId) await get().createProject(get().goalInput);
+      else await get().saveCurrentProject();
+      const state = get();
+      if (!state.currentProjectId) return null;
+      const now = new Date().toISOString();
+      const snapshotId = createLocalId();
+      const runId = createLocalId();
+      await dietCodeDb.transaction('rw', dietCodeDb.dagSnapshots, dietCodeDb.runs, async () => {
+        await dietCodeDb.dagSnapshots.add({
+          id: snapshotId,
+          projectId: state.currentProjectId,
+          goal: state.goalInput,
+          nodes: JSON.parse(JSON.stringify(createDagSnapshotNodes(state.nodes))),
+          edges: JSON.parse(JSON.stringify(state.edges)),
+          aggregates: JSON.parse(JSON.stringify(state.aggregates)),
+          executionSettings: { ...state.executionSettings },
+          taskIds,
+          createdAt: now,
+          schemaVersion: 1
+        });
+        await dietCodeDb.runs.add({
+          id: runId,
+          projectId: state.currentProjectId,
+          snapshotId,
+          kind,
+          status: 'running',
+          taskIds,
+          startedAt: now,
+          completedAt: null,
+          results: null
+        });
+      });
+      set({ currentRunId: runId, projectPersistenceError: null });
+      return runId;
+    } catch (error) {
+      console.error('[Store] Could not save DAG run snapshot:', error);
+      set({ projectPersistenceError: 'Run started, but its local snapshot could not be saved.' });
+      return null;
+    }
+  },
+  finishLocalRun: async (runId, status, results, billing = null) => {
+    if (!runId) return;
+    try {
+      const run = await dietCodeDb.runs.get(runId);
+      if (!run) return;
+      await dietCodeDb.runs.put({
+        ...run,
+        status,
+        results: JSON.parse(JSON.stringify(results)),
+        billing: billing ? JSON.parse(JSON.stringify(billing)) : null,
+        completedAt: new Date().toISOString()
+      });
+      set({ currentRunId: null });
+    } catch (error) {
+      console.error('[Store] Could not save local run results:', error);
+      set({ projectPersistenceError: 'Run finished, but its local results could not be saved.' });
+    }
+  },
   refreshProviders: async () => {
     set({ providersLoading: true });
     try {
-      const response = await fetch(`${API_BASE}/api/providers`);
+      const response = await apiFetch(`${API_BASE}/api/providers`);
       if (!response.ok) throw new Error(`Provider check failed with HTTP ${response.status}`);
       const data = await response.json();
       set({ providers: data.providers || [], providersLoading: false });
@@ -415,6 +724,39 @@ export const useDagStore = create((set, get) => ({
     }
   },
   setGoalInput: (goal) => set({ goalInput: goal }),
+  refreshBillingBalance: async () => {
+    set({ billingLoading: true, billingError: null });
+    try {
+      const response = await apiFetch(`${API_BASE}/api/billing/balance`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || `Balance lookup failed (${response.status})`);
+      set({ billingBalance: data.credit_balance, billingLoading: false });
+      return data;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Balance lookup failed';
+      set({ billingBalance: null, billingLoading: false, billingError: message });
+      return null;
+    }
+  },
+  createBillingCheckout: async (amountInr = 500) => {
+    set({ billingLoading: true, billingError: null });
+    try {
+      const response = await apiFetch(`${API_BASE}/api/billing/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount_inr: amountInr })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || `Checkout failed (${response.status})`);
+      window.open(data.checkout_url, '_blank', 'noopener,noreferrer');
+      set({ billingLoading: false });
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Checkout failed';
+      set({ billingLoading: false, billingError: message });
+      return false;
+    }
+  },
   setSelectedNode: (node) => set({ selectedNode: node }),
   setAddModalOpen: (open, parentId = null) => set({ isAddModalOpen: open, newSubtaskParentId: parentId }),
   setExportModalOpen: (open) => set({ isExportModalOpen: open, exportError: null }),
@@ -430,7 +772,7 @@ export const useDagStore = create((set, get) => ({
     set({ exportLoading: true, exportError: null });
 
     try {
-      const res = await fetch(`${API_BASE}/api/export`, {
+      const res = await apiFetch(`${API_BASE}/api/export`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -526,6 +868,13 @@ export const useDagStore = create((set, get) => ({
       return null;
     }
 
+    set({
+      isExecuting: true,
+      executionError: null,
+      executionProgress: { completed: 0, total: nodes.length },
+      showCompletionCelebration: false
+    });
+    const localRunId = await get().startLocalRun('graph', Object.keys(graph));
     const queuedNodes = nodes.map((node) => {
       const hasDeps = node.data.dependencies && node.data.dependencies.length > 0;
       return {
@@ -542,6 +891,8 @@ export const useDagStore = create((set, get) => ({
     set({
       isExecuting: true,
       executionError: null,
+      executionProgress: { completed: 0, total: nodes.length },
+      showCompletionCelebration: false,
       nodes: queuedNodes,
       selectedNode: curSelectedId ? queuedNodes.find(n => n.id === curSelectedId) || get().selectedNode : get().selectedNode
     });
@@ -556,7 +907,7 @@ export const useDagStore = create((set, get) => ({
     const timeoutId = setTimeout(() => controller.abort(), clientTimeoutMs);
 
     try {
-      const res = await fetch(`${API_BASE}/api/execute`, {
+      const res = await apiFetch(`${API_BASE}/api/execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ graph, ...executionSettings }),
@@ -583,6 +934,9 @@ export const useDagStore = create((set, get) => ({
             executionModel: result.routed_model || result.model,
             executionMode: result.execution_mode
               || (result.status === 'insufficient_funds' ? 'blocked' : 'live'),
+            provider: result.provider,
+            providerRequestId: result.provider_request_id,
+            ollamaFailure: Boolean(result.ollama_failure),
             executionErrorCategory: result.error_category,
             executionFallbackReason: result.fallback_reason,
             actualTokens: {
@@ -600,11 +954,28 @@ export const useDagStore = create((set, get) => ({
       const totalActIn = executedNodes.reduce((sum, n) => sum + (n.data.actualTokens?.input || 0), 0);
       const totalActOut = executedNodes.reduce((sum, n) => sum + (n.data.actualTokens?.output || 0), 0);
       const tokenSavings = buildTokenSavings(executedNodes, totalActIn, totalActOut);
+      const ollamaFailures = executedNodes
+        .filter((node) => node.data.ollamaFailure)
+        .map((node) => node.id);
+      if (ollamaFailures.length > 0) {
+        set({
+          ollamaFailurePrompt: {
+            taskIds: ollamaFailures,
+            message: 'Ollama failed for one or more local tasks.'
+          }
+        });
+      }
+      const completedCount = executedNodes.filter(
+        (node) => node.data.executionStatus === 'completed'
+      ).length;
+      const allTasksCompleted = completedCount === nodes.length;
 
       set({
         nodes: executedNodes,
         selectedNode: updatedSelectedNode || get().selectedNode,
         isExecuting: false,
+        executionProgress: { completed: completedCount, total: nodes.length },
+        showCompletionCelebration: allTasksCompleted,
         aggregates: {
           ...get().aggregates,
           actualTokens: {
@@ -615,14 +986,49 @@ export const useDagStore = create((set, get) => ({
           tokenSavings
         }
       });
+      await get().finishLocalRun(localRunId, data.status || 'completed', results, data.billing || null);
+      if (allTasksCompleted) {
+        setTimeout(() => set({ showCompletionCelebration: false }), 2500);
+      }
       return data;
     } catch (err) {
       clearTimeout(timeoutId);
       const message = err instanceof Error ? err.message : 'Remote execution failed';
       console.warn('[Store] Remote execution failed or timed out:', err);
-      if (!executionSettings.allow_fallback) {
+      const openRouterUnavailable =
+        /OPENROUTER_API_KEY|OpenRouter model|catalog is stale|pricing catalog/i.test(message);
+      if (openRouterUnavailable) {
+        const failedNodes = get().nodes.map((node) => ({
+          ...node,
+          data: {
+            ...node.data,
+            executionStatus: 'failed',
+            executionError: message,
+            executionMode: 'failed',
+            provider: 'openrouter',
+            executionErrorCategory: 'model_unavailable'
+          }
+        }));
+        const currentSelectedId = get().selectedNode?.id;
+        set({
+          nodes: failedNodes,
+          selectedNode: currentSelectedId
+            ? failedNodes.find((node) => node.id === currentSelectedId) || get().selectedNode
+            : get().selectedNode,
+          isExecuting: false,
+          executionProgress: {
+            completed: failedNodes.filter((node) => node.data.executionStatus === 'completed').length,
+            total: nodes.length
+          },
+          showCompletionCelebration: false,
+          executionError: message
+        });
+        await get().finishLocalRun(localRunId, 'failed', { error: message });
+        return { status: 'failed', error: message };
+      }
+      if (!executionSettings.allow_fallback && get().isAuthenticated) {
         const failedNodes = get().nodes.map((node) => {
-          const executionTarget = executionSettings.mode === 'selected'
+          const executionTarget = ['selected', 'openrouter_only'].includes(executionSettings.mode)
             ? executionSettings.primary_model
             : executionSettings.mode === 'ollama_only'
               ? executionSettings.local_model
@@ -646,8 +1052,14 @@ export const useDagStore = create((set, get) => ({
             ? failedNodes.find((node) => node.id === currentSelectedId) || get().selectedNode
             : get().selectedNode,
           isExecuting: false,
+          executionProgress: {
+            completed: failedNodes.filter((node) => node.data.executionStatus === 'completed').length,
+            total: nodes.length
+          },
+          showCompletionCelebration: false,
           executionError: message
         });
+        await get().finishLocalRun(localRunId, 'failed', { error: message });
         return { status: 'failed', error: message };
       }
       console.warn('[Store] Applying client simulation fallback.');
@@ -688,7 +1100,7 @@ export const useDagStore = create((set, get) => ({
             executionStatus: 'completed',
             executionError: null,
             executionOutput: simOutput,
-            executionModel: executionSettings.mode === 'selected'
+            executionModel: ['selected', 'openrouter_only'].includes(executionSettings.mode)
               ? executionSettings.primary_model
               : executionSettings.mode === 'ollama_only'
                 ? executionSettings.local_model
@@ -709,11 +1121,16 @@ export const useDagStore = create((set, get) => ({
       const totalActIn = simulatedNodes.reduce((sum, n) => sum + (n.data.actualTokens?.input || 0), 0);
       const totalActOut = simulatedNodes.reduce((sum, n) => sum + (n.data.actualTokens?.output || 0), 0);
       const tokenSavings = buildTokenSavings(simulatedNodes, totalActIn, totalActOut);
+      const completedCount = simulatedNodes.filter(
+        (node) => node.data.executionStatus === 'completed'
+      ).length;
 
       set({
         nodes: simulatedNodes,
         selectedNode: currentSelectedId ? simulatedNodes.find(n => n.id === currentSelectedId) || get().selectedNode : get().selectedNode,
         isExecuting: false,
+        executionProgress: { completed: completedCount, total: nodes.length },
+        showCompletionCelebration: completedCount === nodes.length,
         executionError: null,
         aggregates: {
           ...get().aggregates,
@@ -725,6 +1142,25 @@ export const useDagStore = create((set, get) => ({
           tokenSavings
         }
       });
+      await get().finishLocalRun(
+        localRunId,
+        completedCount === nodes.length ? 'completed' : 'partial_failure',
+        Object.fromEntries(
+          simulatedNodes.map((node) => [node.id, {
+            status: node.data.executionStatus,
+            text: node.data.executionOutput,
+            model: node.data.executionModel,
+            execution_mode: node.data.executionMode,
+            prompt_tokens: node.data.actualTokens?.input || 0,
+            completion_tokens: node.data.actualTokens?.output || 0,
+            total_tokens: node.data.actualTokens?.total || 0,
+            error: node.data.executionError
+          }])
+        )
+      );
+      if (completedCount === nodes.length) {
+        setTimeout(() => set({ showCompletionCelebration: false }), 2500);
+      }
       return { status: 'completed' };
     }
   },
@@ -747,6 +1183,7 @@ export const useDagStore = create((set, get) => ({
       }
     };
 
+    const localRunId = await get().startLocalRun('task', [nodeId]);
     const runningNodes = get().nodes.map(n => n.id === nodeId ? {
       ...n,
       data: { ...n.data, executionStatus: 'running', executionError: null }
@@ -758,7 +1195,7 @@ export const useDagStore = create((set, get) => ({
     });
 
     try {
-      const res = await fetch(`${API_BASE}/api/execute`, {
+      const res = await apiFetch(`${API_BASE}/api/execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ graph: singleGraph, ...get().executionSettings })
@@ -779,6 +1216,9 @@ export const useDagStore = create((set, get) => ({
             executionModel: result.routed_model || result.model,
             executionMode: result.execution_mode
               || (result.status === 'insufficient_funds' ? 'blocked' : 'live'),
+            provider: result.provider,
+            providerRequestId: result.provider_request_id,
+            ollamaFailure: Boolean(result.ollama_failure),
             executionErrorCategory: result.error_category,
             executionFallbackReason: result.fallback_reason,
             actualTokens: {
@@ -792,9 +1232,26 @@ export const useDagStore = create((set, get) => ({
           nodes: completedNodes,
           selectedNode: completedNodes.find(n => n.id === nodeId)
         });
+        await get().finishLocalRun(localRunId, result.status || 'completed', {
+          [nodeId]: result
+        }, resData.billing || null);
+        if (result.ollama_failure) {
+          set({
+            ollamaFailurePrompt: {
+              taskIds: [nodeId],
+              message: 'Ollama failed for this local task.'
+            }
+          });
+        }
+      } else {
+        await get().finishLocalRun(localRunId, 'failed', {
+          error: 'The execution service returned no result for this task.',
+          taskId: nodeId
+        });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Task execution failed';
+      await get().finishLocalRun(localRunId, 'failed', { error: msg, taskId: nodeId });
       const failedNodes = get().nodes.map(n => n.id === nodeId ? {
         ...n,
         data: { ...n.data, executionStatus: 'failed', executionError: msg }
@@ -850,7 +1307,7 @@ export const useDagStore = create((set, get) => ({
 
     set({ isLoading: true });
     try {
-      const res = await fetch(`${API_BASE}/api/decompose`, {
+      const res = await apiFetch(`${API_BASE}/api/decompose`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ goal: targetGoal })
@@ -892,7 +1349,7 @@ export const useDagStore = create((set, get) => ({
     if (nodes.length === 0) return;
 
     try {
-      const res = await fetch(`${API_BASE}/api/replan`, {
+      const res = await apiFetch(`${API_BASE}/api/replan`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ nodes, edges })
@@ -923,7 +1380,7 @@ export const useDagStore = create((set, get) => ({
       try {
         const title = updatedFields.title || targetNode.data.title;
         const desc = updatedFields.description || targetNode.data.description;
-        const res = await fetch(`${API_BASE}/api/predict-node`, {
+        const res = await apiFetch(`${API_BASE}/api/predict-node`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -984,7 +1441,7 @@ export const useDagStore = create((set, get) => ({
     };
 
     try {
-      const res = await fetch(`${API_BASE}/api/predict-node`, {
+      const res = await apiFetch(`${API_BASE}/api/predict-node`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

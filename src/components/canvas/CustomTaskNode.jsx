@@ -10,7 +10,7 @@ export const CustomTaskNode = memo(({ id, data, selected }) => {
   const assignedAgentId = data.assignedAgent || data.recommendedAgent?.id;
   const currentModelEval = data.modelEvaluations?.[assignedAgentId] || {};
   const executionTarget = data.executionModel
-    || (executionSettings.mode === 'selected'
+    || (['selected', 'openrouter_only'].includes(executionSettings.mode)
       ? executionSettings.primary_model
       : executionSettings.mode === 'ollama_only'
         ? executionSettings.local_model
@@ -146,6 +146,11 @@ export const CustomTaskNode = memo(({ id, data, selected }) => {
                   : data.executionMode === 'blocked'
                     ? 'BLOCKED'
                     : data.executionMode.toUpperCase()}
+            </div>
+          )}
+          {data.provider && (
+            <div style={{ color: '#94a3b8', fontSize: 9, marginTop: 2 }}>
+              Provider: {data.provider}
             </div>
           )}
           {(executionStatus === 'failed' || executionStatus === 'insufficient_funds') && data.executionError && (
