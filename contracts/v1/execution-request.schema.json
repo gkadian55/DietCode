@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dietcode.dev/contracts/v1/execution-request.schema.json",
+  "title": "DietCode execution request",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "run_id",
+    "mode",
+    "graph"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "mode": {
+      "enum": [
+        "selected",
+        "openrouter_only",
+        "hybrid",
+        "ollama_only"
+      ]
+    },
+    "primary_model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "local_model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "max_concurrency": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32,
+      "default": 8
+    },
+    "request_timeout_seconds": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 300,
+      "default": 30
+    },
+    "max_retries": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5,
+      "default": 1
+    },
+    "allow_simulation_fallback": {
+      "type": "boolean",
+      "default": true
+    },
+    "max_context_chars": {
+      "type": "integer",
+      "minimum": 1000,
+      "default": 12000
+    },
+    "graph": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/task"
+      }
+    },
+    "repository_context": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Only explicitly selected, compact context required for the run. No unrestricted repository dump."
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "task": {
+      "type": "object",
+      "required": [
+        "prompt",
+        "model",
+        "depends_on"
+      ],
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable DietCode model key, not a provider credential or arbitrary provider URL."
+        },
+        "depends_on": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

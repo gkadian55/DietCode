@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dietcode.dev/contracts/v1/execution-result.schema.json",
+  "title": "DietCode execution result",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "run_id",
+    "status",
+    "results"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "accepted",
+        "running",
+        "completed",
+        "partial_failure",
+        "failed",
+        "paused"
+      ]
+    },
+    "pause_reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "low_credits",
+        "user_requested",
+        "provider_unavailable",
+        null
+      ]
+    },
+    "results": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/task_result"
+      }
+    },
+    "billing": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/billing"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "task_result": {
+      "type": "object",
+      "required": [
+        "status",
+        "execution_mode",
+        "text",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "model",
+        "routed_model",
+        "provider",
+        "provider_request_id",
+        "error_category",
+        "error"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "blocked",
+            "skipped"
+          ]
+        },
+        "execution_mode": {
+          "enum": [
+            "live",
+            "simulated",
+            "failed",
+            "blocked"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "prompt_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completion_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routed_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "enum": [
+            "ollama",
+            "openrouter",
+            "simulation",
+            "unknown",
+            null
+          ]
+        },
+        "provider_request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fallback_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ollama_failure": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "billing": {
+      "type": "object",
+      "required": [
+        "estimated_cost_usd",
+        "charged_cost_usd",
+        "remaining_balance_usd"
+      ],
+      "properties": {
+        "estimated_cost_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "charged_cost_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "remaining_balance_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

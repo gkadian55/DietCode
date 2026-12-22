@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dietcode.dev/contracts/v1/model-catalog.schema.json",
+  "title": "DietCode model catalog",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "generated_at",
+    "models"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/model"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "nullable_nonnegative_number": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "capabilities": {
+      "type": "object",
+      "properties": {
+        "architecture_planning": {
+          "$ref": "#/$defs/nullable_capability"
+        },
+        "algorithms_logic": {
+          "$ref": "#/$defs/nullable_capability"
+        },
+        "refactoring": {
+          "$ref": "#/$defs/nullable_capability"
+        },
+        "frontend_ui": {
+          "$ref": "#/$defs/nullable_capability"
+        },
+        "sql_database": {
+          "$ref": "#/$defs/nullable_capability"
+        },
+        "unit_testing": {
+          "$ref": "#/$defs/nullable_capability"
+        },
+        "boilerplate_docs": {
+          "$ref": "#/$defs/nullable_capability"
+        },
+        "long_context_recall": {
+          "$ref": "#/$defs/nullable_capability"
+        }
+      },
+      "additionalProperties": false
+    },
+    "nullable_capability": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "model": {
+      "type": "object",
+      "required": [
+        "key",
+        "provider",
+        "provider_model_id",
+        "local",
+        "available",
+        "context_window",
+        "pricing",
+        "capabilities",
+        "operational",
+        "observed_at"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "provider": {
+          "enum": [
+            "openrouter",
+            "ollama"
+          ]
+        },
+        "provider_model_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "local": {
+          "type": "boolean"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "context_window": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "pricing": {
+          "type": "object",
+          "required": [
+            "currency",
+            "input_usd_per_million",
+            "output_usd_per_million",
+            "cached_input_usd_per_million",
+            "batch_discount_fraction"
+          ],
+          "properties": {
+            "currency": {
+              "const": "USD"
+            },
+            "input_usd_per_million": {
+              "$ref": "#/$defs/nullable_nonnegative_number"
+            },
+            "output_usd_per_million": {
+              "$ref": "#/$defs/nullable_nonnegative_number"
+            },
+            "cached_input_usd_per_million": {
+              "$ref": "#/$defs/nullable_nonnegative_number"
+            },
+            "batch_discount_fraction": {
+              "$ref": "#/$defs/nullable_capability"
+            }
+          },
+          "additionalProperties": false
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capabilities"
+        },
+        "operational": {
+          "type": "object",
+          "required": [
+            "tokens_per_second",
+            "diff_reliability"
+          ],
+          "properties": {
+            "tokens_per_second": {
+              "$ref": "#/$defs/nullable_nonnegative_number"
+            },
+            "diff_reliability": {
+              "$ref": "#/$defs/nullable_capability"
+            }
+          },
+          "additionalProperties": false
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

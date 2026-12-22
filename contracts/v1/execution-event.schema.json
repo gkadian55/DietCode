@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dietcode.dev/contracts/v1/execution-event.schema.json",
+  "title": "DietCode execution event",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "sequence",
+    "run_id",
+    "type",
+    "occurred_at",
+    "data"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonically increasing within a run; also used as the SSE event ID."
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "type": {
+      "enum": [
+        "run.started",
+        "task.queued",
+        "task.started",
+        "task.progress",
+        "task.completed",
+        "task.failed",
+        "run.paused",
+        "run.completed",
+        "run.failed"
+      ]
+    },
+    "task_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "task.queued",
+              "task.started",
+              "task.progress",
+              "task.completed",
+              "task.failed"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "task_id"
+        ]
+      }
+    }
+  ]
+}
