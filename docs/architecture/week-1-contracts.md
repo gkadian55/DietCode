@@ -1,7 +1,7 @@
 # Week 1: Architecture and API Contracts
 
-**Status:** Draft for review; not yet frozen
-**Contract version:** `1.0.0-draft.1`
+**Status:** Ready for partner review; not yet frozen
+**Contract version:** `1.0.0-draft.3`
 
 This document records the current architecture, the proposed process boundaries, and the first shared JSON/SSE contracts for the local worker and cloud gateway. Week 1 is complete only after both contributors review these decisions and agree to the contract.
 
@@ -57,7 +57,7 @@ React renderer
 2. **The local worker owns local computation.** Repository contents, Tree-sitter indexes, local tool output, and Ollama calls stay on the device.
 3. **The cloud gateway owns secrets and money.** OpenRouter, Stripe, Clerk secret keys, and Neon credentials must never ship in the desktop app or local worker.
 4. **The renderer owns presentation, not authority.** A client-provided model price, user ID, or balance is never authoritative for billing.
-5. **Local project persistence remains local by default.** Full prompts, source files, diffs, and generated output are not uploaded to Neon. The cloud receives only the task/context required for a cloud request and billing metadata.
+5. **Local project persistence remains local by default.** Full prompts, source files, diffs, and generated output are not uploaded to Neon. The cloud receives only the task/context required for a cloud request and billing metadata. For retry recovery only, the gateway temporarily stores the generated task response in an encrypted idempotency cache for at most 24 hours; it does not cache prompts or repository contents.
 6. **Cross-boundary messages are versioned contracts.** Local and cloud components may evolve independently only while they remain compatible with the agreed contract.
 
 ## 3. Contract conventions
@@ -74,20 +74,26 @@ React renderer
 
 ## 4. Execution request and response
 
-The request schema in `contracts/v1/execution-request.schema.json` carries:
+The renderer-to-local-worker request schema in `contracts/v1/execution-request.schema.json` carries:
 
 - a client-generated `run_id` for idempotent submission;
 - routing mode and limits;
 - a DAG keyed by task ID, each with prompt, approved stable model key, and parent task IDs;
-- an optional compact repository context reference or explicitly selected context.
+- the full task graph. Repository context is intentionally excluded from v1 until its selection and privacy rules are agreed.
 
-The response schema in `contracts/v1/execution-result.schema.json` carries:
+The local worker's final response schema in `contracts/v1/execution-result.schema.json` carries:
 
 - terminal run status;
 - one result per task, including provider/model, output, token usage, and structured failure information;
 - optional billing summary, which is authoritative only when returned by the cloud gateway.
 
 The initial contract deliberately does not include arbitrary local file paths or raw repository contents. Repository access and safe patch application will use a separate local-worker contract in Week 2/3.
+
+The local worker schedules the DAG and calls the cloud gateway once per cloud-bound task. The gateway request/response shapes are defined in `contracts/v1/cloud-task-request.schema.json` and `contracts/v1/cloud-task-result.schema.json`; they carry `run_id`, `task_id`, an idempotency key, stable model key, and only the task prompt/context needed by that provider call. This keeps local DAG scheduling separate from cloud provider execution.
+
+The renderer forwards a fresh Clerk JWT to the local worker for a run; the worker forwards it to the gateway in the authorization header, keeps it in memory only, and never logs or persists it. The gateway validates model keys against its approved catalog and derives its own per-task cost estimate from the prompt and server-side model data; client-provided prices or estimates are never trusted. It atomically reserves before a provider call, settles against actual usage afterward, and blocks new cloud tasks if a reservation fails. Independent tasks already in flight may finish; the run then reports partial results and a low-credit pause. If actual cost exceeds the reservation and the gateway cannot collect the difference, it charges no more than the reserved amount and returns an explicit billing warning, matching the existing billing policy.
+
+The request's `idempotency_key` is stable across transport retries of one task attempt. The gateway caches the encrypted task response and billing outcome for up to 24 hours; an intentional rerun uses a new key. Duplicate requests with the same key must return the cached outcome without calling the provider or charging twice. The cache must not retain the request prompt and must be automatically deleted at expiry.
 
 JSON Schema validates shape, not graph semantics. The receiving service must also reject unknown parent IDs, cycles, empty prompts, and results that do not account for each submitted task.
 
@@ -129,7 +135,7 @@ data: <JSON matching execution-event.schema.json>
 
 ```
 
-The sequence is scoped to a run and supports reconnecting with `Last-Event-ID`. Events must not contain provider credentials, Clerk tokens, full source repositories, or payment secrets. Resume and cancellation semantics are not considered frozen by this draft; they require a separate state-transition review before implementation.
+The sequence is scoped to a run and supports reconnecting with `Last-Event-ID`. `task.completed` includes the generated task text and token/model metadata so the output UI can update from the stream. Event `data` shapes are constrained by event type in the schema. The local worker persists events on-device for 24 hours; after that, reconnect clients load the final snapshot from local run history rather than silently skipping missing events. Events must not contain provider credentials, Clerk tokens, full source repositories, or payment secrets; failure text must be sanitized before emission. Resume and cancellation semantics are not considered frozen by this draft; they require a separate state-transition review before implementation.
 
 ## 6. Model catalog
 
@@ -146,23 +152,38 @@ The first version includes:
 
 The current OpenRouter sync only supplies a subset of these fields. Missing capability values must remain `null`/unknown rather than being invented. Routing must not treat unknown prices as free or unknown capability as a measured score.
 
-## 7. Decisions still requiring team agreement
+## 7. Decisions and review status
 
-Before calling this contract frozen, the two contributors should agree on:
+The user selected these decisions during Week 1 review:
 
-1. Whether `run_id` is created by the renderer or local worker. Draft recommendation: renderer creates it once, and reuses it for retries of the same submission.
-2. How the local worker receives a short-lived Clerk session token for cloud calls without storing it.
-3. Whether cloud execution is submitted one run at a time or through per-task completion calls coordinated by the local worker.
-4. SSE reconnect retention duration and behavior if a client reconnects after events have expired.
-5. Whether `paused_low_credits` is a run status or a separate pause reason. Draft recommendation: run status `paused` plus reason `low_credits`.
-6. The precise allowlist of stable model keys. The UI currently focuses on Gemini 3.5, while the backend catalog allows several models.
-7. The existing business decision remains **0% markup** unless the owner explicitly changes it. The PDF’s proposed markup is not adopted by this contract.
+- The renderer creates `run_id` once and reuses it for retries of the same run.
+- The local worker schedules the DAG and makes per-task calls to the cloud gateway.
+- Repository-context fields are deferred from v1 until selection/privacy rules are defined.
+- `task.completed` SSE events include output text and token/model metadata.
+- The renderer forwards a short-lived Clerk JWT for each run; the local worker forwards it in-memory without logging or persisting it.
+- Cloud credit reservation and settlement happen atomically per task. If credits run out, no new cloud task starts; already-reserved in-flight tasks can finish and the run retains partial results.
+- Event envelopes are retained locally for 24 hours and replayed after worker restarts.
+- The gateway retains only encrypted task responses and billing/idempotency outcomes for up to 24 hours to recover lost responses; prompts and repository context are not stored in that cache.
+- The approved cloud model catalog is the allowlist source; request schemas do not duplicate the list.
+
+Still required before freeze:
+
+1. Partner reviews and approves the ownership boundaries and all six schemas.
+
+The Week 2 implementation must choose the app-private event-store location and verify automatic expiry/purge after 24 hours; that storage implementation detail does not change the v1 message shapes.
+
+The existing business decision remains **0% markup**. The PDF’s proposed markup is not adopted by this contract.
 
 ## 8. Week 1 acceptance checklist
 
+- Contract tests use the repository's `unittest` suite and the test-only JSON Schema validator:
+  ```powershell
+  python -m pip install -r engine/requirements-test.txt
+  python -m unittest engine.tests.test_contract_schemas -v
+  ```
 - [ ] Both contributors have reviewed the current-state map and ownership rules.
-- [ ] Request, response, SSE, and model-catalog schemas parse as valid JSON Schema.
-- [ ] The team agrees on the open decisions above or records why a decision is deferred.
+- [x] All six request, response, SSE, and model-catalog schemas pass JSON Schema validation and representative payload tests.
+- [x] The user-level choices are recorded; remaining implementation decisions are listed above.
 - [ ] Contract changes are made in `contracts/v1/` and reviewed before implementation begins.
 - [ ] No `.env`, API key, database URL, Clerk secret, or Stripe secret is added to Git.
 - [ ] Week 2 work is split into non-overlapping branches with these contracts as the integration boundary.
