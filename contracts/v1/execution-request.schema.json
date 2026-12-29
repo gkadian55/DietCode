@@ -67,13 +67,6 @@
       "additionalProperties": {
         "$ref": "#/$defs/task"
       }
-    },
-    "repository_context": {
-      "type": [
-        "object",
-        "null"
-      ],
-      "description": "Only explicitly selected, compact context required for the run. No unrestricted repository dump."
     }
   },
   "additionalProperties": false,

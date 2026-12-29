@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dietcode.dev/contracts/v1/cloud-task-request.schema.json",
+  "title": "DietCode cloud task request",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "run_id",
+    "task_id",
+    "idempotency_key",
+    "model",
+    "prompt"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "Reuse for transport retries of the same task attempt; create a new key for an intentional rerun."
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable model key that the cloud gateway validates against its approved catalog."
+    },
+    "prompt": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Task prompt assembled by the local worker, including only required parent outputs or explicitly selected context."
+    }
+  },
+  "additionalProperties": false
+}

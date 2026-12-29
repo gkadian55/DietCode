@@ -157,7 +157,7 @@
           "type": "boolean"
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "billing": {
       "type": "object",
